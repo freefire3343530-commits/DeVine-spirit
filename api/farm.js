@@ -92,6 +92,9 @@ export default async function handler(req, res) {
   const cfg = SPIRIT_CFG[id];
   const net = req.body?.network === undefined ? 'adsgram' : String(req.body.network);
   if (!AD_NETS.includes(net)) { await trapHit(db, tgId, 'bad_ad_network', net.slice(0, 40)); return res.status(400).json({ error: 'Invalid network' }); }
+  // FIX: with S2S ON only Adsgram can be proven. A script could simply send network:'gigapub' and skip the proof, so GigaPub is refused here.
+  // (The app then uses Adsgram only. Set FARM_GIGAPUB=1 in Render if you accept GigaPub claims WITHOUT proof.)
+  if (net === 'gigapub' && adS2SOn() && process.env.FARM_GIGAPUB !== '1') return res.status(400).json({ error: 'gigapub_disabled' });
   const p = `spiritFarm.${id}`;
 
   if (user.accountLocked) return res.status(403).json({ error: 'account_locked' });
