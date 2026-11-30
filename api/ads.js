@@ -31,7 +31,8 @@ const AD_NETWORKS = {
   // Adsgram Task block (task-60920): user completes an Adsgram task, no video view time needed.
   daily_adsgram_task: { label: 'Adsgram Task', limit: 15, reward: 40, minWatch: 3, noView: true, tokenMaxAge: 1800, s2s: true, pool: 'daily_adsgram_task' },
   // GigaPub rewarded ad (script id 9406)
-  daily_gigapub:      { label: 'GigaPub Ad',   limit: 10, reward: 30 },
+  // noTimeCheck: GigaPub has NO minimum watch-time rule (no "watch X seconds or no reward"). The ad's own completion is enough.
+  daily_gigapub:      { label: 'GigaPub Ad',   limit: 10, reward: 30, noTimeCheck: true },
   // Adsgram rewarded video (block id 60919). Same block as the Spirit reward claim, so its credits come from the shared 'care' pool (api/adcredit.js).
   daily_adsgram:      { label: 'Adsgram Ad',   limit: 10, reward: 40, s2s: true, pool: 'care' },
   // =====================================================================================
@@ -138,16 +139,16 @@ export default async function handler(req, res) {
     const maxAge = cfg.tokenMaxAge || TOKEN_MAX_AGE_SECONDS;
     const minWatch = cfg.minWatch || MIN_WATCH_SECONDS;
     if (elapsed > maxAge) return res.status(400).json({ error: 'ad_token_expired' });
-    if (elapsed < minWatch) return res.status(400).json({ error: 'watch_time_too_short' });
+    if (!cfg.noTimeCheck && elapsed < minWatch) return res.status(400).json({ error: 'watch_time_too_short' });
     const view = Number(viewMs) / 1000;
-    if (!cfg.noView) {
+    if (!cfg.noView && !cfg.noTimeCheck) {
       if (!Number.isFinite(view) || view < MIN_WATCH_SECONDS) return res.status(400).json({ error: 'watch_time_too_short' });
       if (view > elapsed + VIEW_TOLERANCE_SECONDS) return res.status(400).json({ error: 'invalid_view_time' });
     }
     if (user.lastAdClaimAt && Date.now() - new Date(user.lastAdClaimAt).getTime() < COOLDOWN_SECONDS * 1000)
       return res.status(400).json({ error: 'ad_cooldown' });
 
-    const sample = { s: startNum, c: Date.now(), w: Math.round(elapsed * 10) / 10, v: Math.round((cfg.noView ? elapsed : view) * 10) / 10 };
+    const sample = { s: startNum, c: Date.now(), w: Math.round(elapsed * 10) / 10, v: Math.round(((cfg.noView || !Number.isFinite(view)) ? elapsed : view) * 10) / 10 };
     if (!cfg.noView) {
       const hit = detectBotPattern([...(user.recentAdClaims || []), sample]);
       if (hit) {
