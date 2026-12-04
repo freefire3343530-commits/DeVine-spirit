@@ -62,7 +62,7 @@ export default async function handler(req, res) {
           activeReferrals: user.activeReferrals || 0,
           rewards: REF,
           rewardTotal: REF_TOTAL,
-          steps: { join: pick('join'), tasks: pick('tasks'), spirit1: pick('spirit1'), spirit3: pick('spirit3'), ads: pick('ads'), g1: pick('g1'), g2: pick('g2') },
+          steps: { join: pick('join'), sp2: pick('sp2'), sp3: pick('sp3'), sp4: pick('sp4'), sp5: pick('sp5'), ads: pick('ads'), g1: pick('g1'), g2: pick('g2') },
         });
       }
 
@@ -167,7 +167,7 @@ export default async function handler(req, res) {
         return res.status(400).json({ error: 'Task already completed.' });
       }
 
-      await refCheck(db, updated); // referral reward: friend finished 10 tasks
+      await refCheck(db, updated); // referral reward step check (friend finished a task)
       return res.status(200).json({ success: true, reward: task.reward, balance: updated.egBalance });
     }
 
