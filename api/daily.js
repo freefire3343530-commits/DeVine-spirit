@@ -160,7 +160,7 @@ export default async function handler(req, res) {
       );
       const updated = result?.value || result;
       if (!updated) return res.status(400).json({ error: 'Not enough $Devine.' });
-      await refCheck(db, updated); // referral rewards: friend bought his 1st Spirit / Spirit No.3
+      await refCheck(db, updated); // referral rewards: friend bought Spirit No.2 / 3 / 4 / 5
       return res.status(200).json({ success: true, spirits: updated.spirits, balance: updated.egBalance });
     }
 
