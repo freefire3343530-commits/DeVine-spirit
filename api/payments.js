@@ -60,6 +60,24 @@ function buildDraft(b) {
   return { draft: { title, verifyType, channelId: null, url } };
 }
 
+
+// On-demand deposit check (used by the status poll). Idempotent with the cron: an order can only flip to paid once (see checkTaskCreate).
+let lastOnDemandAt = 0, onDemandRun = null;
+function checkDepositsNow(db) {
+  if (onDemandRun) return onDemandRun;                       // one check at a time, everybody waits for the same one
+  if (Date.now() - lastOnDemandAt < 12000) return Promise.resolve();   // at most ~5 toncenter calls a minute from players
+  lastOnDemandAt = Date.now();
+  onDemandRun = (async () => {
+    try {
+      if (!TON_RECEIVE_ADDRESS || !tonAddressLooksValid()) return;
+      const txs = await fetchRecentTonTransactions(100);
+      await checkTaskCreate(db, txs, new Date());
+    } catch (e) { console.error('on-demand deposit check failed:', String(e?.message || e).slice(0, 300)); }
+    finally { onDemandRun = null; }
+  })();
+  return onDemandRun;
+}
+
 export default async function handler(req, res) {
   try {
     const db = await getDb();
@@ -120,8 +138,14 @@ export default async function handler(req, res) {
 
     if (req.method === 'GET' && src.action === 'status') {
       let id; try { id = new ObjectId(src.orderId); } catch { return res.status(400).json({ ok: false, error: 'invalid_order_id' }); }
-      const o = await orders.findOne({ _id: id, userId: tgId });
+      let o = await orders.findOne({ _id: id, userId: tgId });
       if (!o) return res.status(404).json({ ok: false, error: 'order_not_found' });
+      // The app polls this while the player waits. Look on-chain right now (throttled) instead of relying only on the external 1-minute cron,
+      // so a real payment is confirmed and the admin is notified within seconds even if cron-job.org is late, paused or failing.
+      if (o.status === 'pending') {
+        await Promise.race([checkDepositsNow(db), new Promise(r => setTimeout(r, 8000))]);
+        o = await orders.findOne({ _id: id, userId: tgId }) || o;
+      }
       return res.status(200).json({ ok: true, status: o.status, expiresAt: o.expiresAt });
     }
 
