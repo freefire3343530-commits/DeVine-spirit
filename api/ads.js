@@ -1,7 +1,9 @@
 // 📺 DAILY ADS (Tasks tab) — LIVE. Mounted in server.js.
 //   daily_adsgram_task : Adsgram Task block  task-60920   15 / day   (pinned on top of Tasks)
 //   daily_gigapub      : GigaPub rewarded ad (id 9406)    10 / day   30 $Devine
-//   daily_adsgram      : 10 / day total, 40 $Devine each.  ALL 10 ads = REWARDED block 60919 (with S2S proof, timer, bot checks)
+//   daily_adsgram      : ONE sequence of 10 ads per day, strictly in order, ALL on REWARDED block 60919 (S2S proof, timer, bot checks).
+//                        Rewards by ad number: 100, 90, 85, 75, 70, 60, 50, 50, 25, 25  (= 580 $Devine). Edit `rewards` below.
+//                        Progress = adTasks.<day>.daily_adsgram (saved in the DB); every paid ad is also written to the `adsgramRewardLog` collection.
 // FILE PATH: api/ads.js
 // (GitHub repo te ei path e file ta rakhbe: api/ads.js)
 
@@ -26,6 +28,8 @@ const signStart = (tgId, network, t) =>
 
 // Play → Ad Tasks. Each network has its own daily watch limit and $Devine
 // reward per ad (100,000 $Devine = $1). Counters reset every day at Bangladesh midnight (bdTodayKey).
+const ADSGRAM_SEQ = [100, 90, 85, 75, 70, 60, 50, 50, 25, 25];   // exactly 10 ads, paid strictly in this order
+const seqSum = (n) => ADSGRAM_SEQ.slice(0, n).reduce((a, b) => a + b, 0);
 const AD_NETWORKS = {
   // ===== Tasks → Daily ads (EDIT HERE: limit = times per day, reward = $Devine per ad) =====
   // Adsgram Task block (task-60920): user completes an Adsgram task, no video view time needed.
@@ -35,7 +39,8 @@ const AD_NETWORKS = {
   daily_gigapub:      { label: 'GigaPub Ad',   limit: 10, reward: 30, noTimeCheck: true },
   // Adsgram rewarded video (block id 60919). Same block as the Spirit reward claim, so its credits come from the shared 'care' pool (api/adcredit.js).
   // All 10 daily ads use the rewarded block 60919 (S2S-checked).
-  daily_adsgram:      { label: 'Adsgram Ad',   limit: 10, reward: 40, s2s: true, pool: 'care' },
+  // rewards[i] = $Devine paid for ad number i+1. The server alone decides the amount from the saved progress (the app never sends one).
+  daily_adsgram:      { label: 'Adsgram Ad',   limit: 10, reward: 100, rewards: ADSGRAM_SEQ, s2s: true, pool: 'care' },
   // =====================================================================================
 };
 
@@ -57,6 +62,7 @@ const s2sEnforced = (network, cfg) => {
   return cfg.pool === 'care' ? process.env.CARE_AD_S2S === '1' : process.env.TASK_AD_S2S === '1';
 };
 let s2sIndexDone = false;
+let rewardLogIndexDone = false;
 async function handleS2S(req, res) {
   const secret = process.env.ADSGRAM_S2S_SECRET;
   if (!secret) return res.status(503).json({ error: 's2s_not_configured' });
@@ -111,6 +117,7 @@ export default async function handler(req, res) {
         reward: cfg.reward,
         limit: cfg.limit,
         watched: watchedToday[key] || 0,
+        ...(cfg.rewards ? { rewards: cfg.rewards, earned: seqSum(Math.min(watchedToday[key] || 0, cfg.rewards.length)) } : {}),
       }));
       return res.status(200).json({ success: true, networks: status });
     }
@@ -174,18 +181,27 @@ export default async function handler(req, res) {
 
     const path = `adTasks.${today}.${network}`;
 
+    // Sequential rewards: the amount is fixed by how many ads this user already finished today (saved in the DB).
+    // The update below only succeeds if that count is STILL the same, so two parallel / repeated claims can never pay the same ad twice.
+    const seenCount = user.adTasks?.[today]?.[network] || 0;
+    const reward = cfg.rewards ? cfg.rewards[seenCount] : cfg.reward;
+    if (!(reward > 0) || seenCount >= cfg.limit) { await releaseCredit(); return res.status(400).json({ error: `Daily limit reached for ${cfg.label}` }); }
+    const countOk = cfg.rewards
+      ? (seenCount === 0 ? { $or: [{ [path]: { $exists: false } }, { [path]: 0 }] } : { [path]: seenCount })
+      : { $or: [{ [path]: { $exists: false } }, { [path]: { $lt: cfg.limit } }] };
+
     // Atomic: only succeeds if today's count for this network is still
-    // under the daily limit at the moment of the update.
+    // what we just read (and under the daily limit) at the moment of the update.
     const result = await users.findOneAndUpdate(
       {
         telegramId: tgId,
         $and: [
-          { $or: [{ [path]: { $exists: false } }, { [path]: { $lt: cfg.limit } }] },
+          countOk,
           { $or: [{ lastAdStartUsed: { $exists: false } }, { lastAdStartUsed: { $lt: startNum } }] }, // token is one-time
         ],
       },
       {
-        $inc: { egBalance: cfg.reward, [path]: 1, totalAdsWatched: 1, ...(network === 'daily_adsgram_task' ? { adsgramTaskTotal: 1 } : {}), ...(network === 'daily_adsgram' ? { adsgramAdTotal: 1 } : {}), ...cyInc(network, cfg.reward) },
+        $inc: { egBalance: reward, [path]: 1, totalAdsWatched: 1, ...(network === 'daily_adsgram_task' ? { adsgramTaskTotal: 1 } : {}), ...(network === 'daily_adsgram' ? { adsgramAdTotal: 1 } : {}), ...cyInc(network, reward) },
         $min: cyMin(), // cycle report counters (lib/cycleStats.js)
         $set: { lastAdClaimAt: new Date(), lastAdStartUsed: startNum },
         ...(cfg.noView ? {} : { $push: { recentAdClaims: { $each: [sample], $slice: -AD_CLAIM_HISTORY_KEEP } } }),
@@ -195,9 +211,18 @@ export default async function handler(req, res) {
     const updated = result?.value || result;
     if (!updated) {
       await releaseCredit();
-      return res.status(400).json({ error: `Daily limit reached for ${cfg.label}` });
+      return res.status(cfg.rewards ? 409 : 400).json({ error: cfg.rewards ? 'ad_progress_changed' : `Daily limit reached for ${cfg.label}` });
     }
     const watched = updated.adTasks?.[today]?.[network] || 0;
+
+    // Reward history (one row per paid ad). Unique (user, day, ad number) = a second belt against duplicate payouts.
+    if (cfg.rewards) {
+      try {
+        const log = db.collection('adsgramRewardLog');
+        if (!rewardLogIndexDone) { rewardLogIndexDone = true; log.createIndex({ telegramId: 1, day: 1, adNo: 1 }, { unique: true }).catch(() => {}); log.createIndex({ at: 1 }, { expireAfterSeconds: 90 * 86400 }).catch(() => {}); }
+        await log.insertOne({ telegramId: tgId, day: today, adNo: watched, reward, s2s: !!credit, at: new Date() });
+      } catch (e) { if (e?.code !== 11000) console.error('adsgramRewardLog error:', e?.message); }
+    }
 
     // Prune adTasks day-keys older than 30 days — once a day's counters are
     // read here, nothing ever looks at them again, so left alone this
@@ -213,7 +238,10 @@ export default async function handler(req, res) {
     }
 
     if (network === 'daily_adsgram' || network === 'daily_adsgram_task') await refCheck(db, updated); // referral rewards: friend watched 10 Adsgram ads / finished 10 Adsgram tasks
-    return res.status(200).json({ success: true, reward: cfg.reward, watched, limit: cfg.limit });
+    return res.status(200).json({
+      success: true, reward, watched, limit: cfg.limit,
+      ...(cfg.rewards ? { completed: watched >= cfg.limit, earned: seqSum(watched), nextReward: cfg.rewards[watched] || 0 } : {}),
+    });
   } catch (err) {
     console.error('ads.js error:', err);
     return res.status(500).json({ error: 'Server error' });
