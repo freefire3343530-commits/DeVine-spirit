@@ -1,8 +1,7 @@
 // 📺 DAILY ADS (Tasks tab) — LIVE. Mounted in server.js.
 //   daily_adsgram_task : Adsgram Task block  task-60920   15 / day   (pinned on top of Tasks)
 //   daily_gigapub      : GigaPub rewarded ad (id 9406)    10 / day   30 $Devine
-//   daily_adsgram      : 10 / day total, 40 $Devine each.  Ad #1 of the day = REWARDED block 60919 (with S2S proof),
-//                        ads #2-#10 = INTERSTITIAL block int-60809 (NO S2S, NO timer, NO watch-time / cooldown / bot checks)
+//   daily_adsgram      : 10 / day total, 40 $Devine each.  ALL 10 ads = REWARDED block 60919 (with S2S proof, timer, bot checks)
 // FILE PATH: api/ads.js
 // (GitHub repo te ei path e file ta rakhbe: api/ads.js)
 
@@ -35,8 +34,8 @@ const AD_NETWORKS = {
   // noTimeCheck: GigaPub has NO minimum watch-time rule (no "watch X seconds or no reward"). The ad's own completion is enough.
   daily_gigapub:      { label: 'GigaPub Ad',   limit: 10, reward: 30, noTimeCheck: true },
   // Adsgram rewarded video (block id 60919). Same block as the Spirit reward claim, so its credits come from the shared 'care' pool (api/adcredit.js).
-  // rewardedFirst: the first N ads each day are the rewarded block (S2S-checked); every ad after that is the interstitial block int-60809 with no security / timer.
-  daily_adsgram:      { label: 'Adsgram Ad',   limit: 10, reward: 40, s2s: true, pool: 'care', rewardedFirst: 1 },
+  // All 10 daily ads are the rewarded block 60919 (S2S-checked). (rewardedFirst removed: the interstitial int-60809 stage is no longer used.)
+  daily_adsgram:      { label: 'Adsgram Ad',   limit: 10, reward: 40, s2s: true, pool: 'care' },
   // =====================================================================================
 };
 
@@ -238,4 +237,4 @@ export default async function handler(req, res) {
     console.error('ads.js error:', err);
     return res.status(500).json({ error: 'Server error' });
   }
-    }
+}
