@@ -40,7 +40,7 @@ const AD_NETWORKS = {
   // Adsgram rewarded video (block id 60919). Same block as the Spirit reward claim, so its credits come from the shared 'care' pool (api/adcredit.js).
   // All 10 daily ads use the rewarded block 60919 (S2S-checked).
   // rewards[i] = $Devine paid for ad number i+1. The server alone decides the amount from the saved progress (the app never sends one).
-  daily_adsgram:      { label: 'Adsgram Ad',   limit: 10, reward: 100, rewards: ADSGRAM_SEQ, s2s: true, pool: 'care' },
+  daily_adsgram:      { label: 'Adsgram Ad',   limit: 10, reward: 100, rewards: ADSGRAM_SEQ, s2s: true, pool: 'care', s2sRequired: true },
   // =====================================================================================
 };
 
@@ -58,9 +58,12 @@ const safeEq = (a, b) => {
   return crypto.timingSafeEqual(x, y);
 };
 const s2sEnforced = (network, cfg) => {
+  if (cfg.s2sRequired) return true;   // FAIL-CLOSED: no Adsgram server confirmation = no reward, whatever the env flags say
   if (!cfg.s2s || !process.env.ADSGRAM_S2S_SECRET) return false;
   return cfg.pool === 'care' ? process.env.CARE_AD_S2S === '1' : process.env.TASK_AD_S2S === '1';
 };
+// Can this network's reward be verified at all right now? (secret configured)  required + not configured => reward stays LOCKED
+const s2sReady = (cfg) => !cfg.s2sRequired || !!process.env.ADSGRAM_S2S_SECRET;
 let s2sIndexDone = false;
 let rewardLogIndexDone = false;
 async function handleS2S(req, res) {
@@ -117,6 +120,7 @@ export default async function handler(req, res) {
         reward: cfg.reward,
         limit: cfg.limit,
         watched: watchedToday[key] || 0,
+        ...(cfg.s2sRequired ? { locked: !s2sReady(cfg) } : {}),
         ...(cfg.rewards ? { rewards: cfg.rewards, earned: seqSum(Math.min(watchedToday[key] || 0, cfg.rewards.length)) } : {}),
       }));
       return res.status(200).json({ success: true, networks: status });
@@ -131,6 +135,9 @@ export default async function handler(req, res) {
     if (!cfg) { await trapHit(db, tgId, 'bad_ad_network', String(network).slice(0, 40)); return res.status(400).json({ error: 'Invalid network' }); }
     if (user.accountLocked) return res.status(403).json({ error: 'account_locked' });
     if (humanNeeded(user, 'claim')) return res.status(403).json({ error: 'human_check_required' }); // 🧑 bot fighter
+
+    // Reward verification is mandatory for this network. If it cannot work (no ADSGRAM_S2S_SECRET), nothing is shown and nothing is paid.
+    if (!s2sReady(cfg)) return res.status(503).json({ error: 'verification_unavailable' });
 
     // step 1: tap -> server issues a signed start token
     if (action === 'start') {
@@ -170,7 +177,7 @@ export default async function handler(req, res) {
     let credit = null;
     if (s2sEnforced(network, cfg)) {
       const r = await db.collection('adsgramS2S').findOneAndUpdate(
-        { telegramId: tgId, network: cfg.pool || network, used: false, at: { $gte: new Date(startNum - 3000) } },
+        { telegramId: tgId, network: cfg.pool || network, used: false, at: { $gte: new Date(startNum), $lte: new Date() } },   // credit must be minted by Adsgram AFTER this ad's start token (both stamps are server time, so no slack is needed)
         { $set: { used: true, usedAt: new Date() } },
         { sort: { at: 1 }, returnDocument: 'before' }
       );
