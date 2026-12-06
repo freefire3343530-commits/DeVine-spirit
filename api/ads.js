@@ -121,6 +121,7 @@ export default async function handler(req, res) {
         limit: cfg.limit,
         watched: watchedToday[key] || 0,
         ...(cfg.s2sRequired ? { locked: !s2sReady(cfg) } : {}),
+        ...(cfg.rewards ? { openSignal: process.env.AD_OPEN_SIGNAL !== '0' } : {}),
         ...(cfg.rewards ? { rewards: cfg.rewards, earned: seqSum(Math.min(watchedToday[key] || 0, cfg.rewards.length)) } : {}),
       }));
       return res.status(200).json({ success: true, networks: status });
