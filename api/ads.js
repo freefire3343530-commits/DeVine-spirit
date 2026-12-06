@@ -128,7 +128,7 @@ export default async function handler(req, res) {
 
     if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
 
-    const { network, action, startTime, signature, viewMs } = req.body;
+    const { network, action, startTime, signature, viewMs, opened, openedBy } = req.body;
     const decoys = decoyFieldsIn(req.body); // 🪤 the app never sends a reward / amount field with an ad
     if (decoys.length) { await trapHit(db, tgId, 'tampered_request', `ads: ${decoys.join(',')}`); return res.status(400).json({ error: 'Bad request' }); }
     const cfg = AD_NETWORKS[network];
@@ -172,6 +172,10 @@ export default async function handler(req, res) {
         if (lk === 'human') return res.status(403).json({ error: 'human_check_required' });
       }
     }
+
+    // Ad-open signal (api: the Adsgram SDK has no click event, see index.html adOpenWatch): the app must report that the user opened / tapped the ad.
+    // Checked BEFORE the S2S credit is reserved, so a refused claim never burns a credit. Set AD_OPEN_SIGNAL=0 on the server to switch this check off.
+    if (cfg.rewards && process.env.AD_OPEN_SIGNAL !== '0' && opened !== true) return res.status(400).json({ error: 'ad_not_opened' });
 
     // Adsgram S2S: only pay when Adsgram's own server confirmed this ad (credit created by handleS2S). Reserve it atomically.
     let credit = null;
@@ -227,7 +231,7 @@ export default async function handler(req, res) {
       try {
         const log = db.collection('adsgramRewardLog');
         if (!rewardLogIndexDone) { rewardLogIndexDone = true; log.createIndex({ telegramId: 1, day: 1, adNo: 1 }, { unique: true }).catch(() => {}); log.createIndex({ at: 1 }, { expireAfterSeconds: 90 * 86400 }).catch(() => {}); }
-        await log.insertOne({ telegramId: tgId, day: today, adNo: watched, reward, s2s: !!credit, at: new Date() });
+        await log.insertOne({ telegramId: tgId, day: today, adNo: watched, reward, s2s: !!credit, openedBy: String(openedBy || '').replace(/[^a-z]/gi, '').slice(0, 8), at: new Date() });
       } catch (e) { if (e?.code !== 11000) console.error('adsgramRewardLog error:', e?.message); }
     }
 
