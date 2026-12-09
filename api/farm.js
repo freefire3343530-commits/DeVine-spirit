@@ -8,7 +8,7 @@
 //   POST /api/farm { action:'claim', spiritId, network, startTime, signature } -> pays cfg.reward once, starts the next cycle
 //   GET  /api/farm?telegramId=..&initData=..                           -> same as 'state'
 //
-// Food / Shower / Water / Pet are NOT here any more: they live in the app (client side, paid with Gold) and never change the reward.
+// Shower / Water / Pet are NOT here any more: they live in the app (client side, paid with Gold) and never change the reward.
 import crypto from 'crypto';
 import { cyInc, cyMin } from '../lib/cycleStats.js';
 import { getDb } from '../lib/mongodb.js';
