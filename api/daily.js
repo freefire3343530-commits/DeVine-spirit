@@ -10,7 +10,7 @@ const LOGIN_BONUS = [10, 20, 40, 70, 100, 150, 300];
 // ===========================================================================================
 
 // ===== Spirit shop + rewards: lib/spiritCfg.js (shared with api/farm.js). The reward claim itself is in api/farm.js. =====
-// Food / Shower / Water / Pet were REMOVED from the server: they are client-side now (Gold, see index.html) and never change the reward.
+// Shower / Water / Pet were REMOVED from the server: they are client-side now (Gold, see index.html) and never change the reward.
 // Timer of a newly claimed / bought Spirit: ready right away (like Gram Edge Farm) or after one full cycle (FIRST_CLAIM_READY = false).
 // FIX: promo codes are 6 digits (only 900,000 possible), so one script could guess live codes all day (10 tries/min = 14,400/day).
 // Now: 20 wrong codes per hour per user, then a one hour pause. (Per server process, zero database cost.)
