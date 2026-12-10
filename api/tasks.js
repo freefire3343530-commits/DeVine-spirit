@@ -25,7 +25,7 @@ const signTask = (tgId, taskId, t) =>
 
 // ── Public friends list (Invite tab) ─────────────────────────────────────────────────────────────
 // READ ONLY. It never pays or changes anything: it only shows what lib/refReward.js + api/user.js already stored.
-// Only public fields leave the server: display name, @username, join date, reward amounts, the friend's own referral counters.
+// Only public fields leave the server: display name, join date, reward amounts, the friend's own referral counters.
 // NEVER returned: telegramId, referCode, balances, IPs, fraud / lock / ban flags, tokens. The avatar is an opaque signed id.
 const FRIENDS_MAX = 20;
 const cleanName = (v, max) => Array.from(String(v == null ? '' : v).replace(/[\u0000-\u001f\u007f<>]/g, '').trim()).slice(0, max).join('');
@@ -87,17 +87,15 @@ export default async function handler(req, res) {
           q.$or = [{ createdAt: { $lt: at } }, { createdAt: at, _id: { $lt: new ObjectId(oid) } }];
         }
         const rows = await users.find(q).sort({ createdAt: -1, _id: -1 }).limit(lim + 1)
-          .project({ firstName: 1, username: 1, createdAt: 1, refProg: 1, refBonusGenerated: 1, totalReferred: 1, totalRefEarnedEG: 1 }).toArray();
+          .project({ firstName: 1, createdAt: 1, refProg: 1, refBonusGenerated: 1, totalReferred: 1, totalRefEarnedEG: 1 }).toArray();
         const hasMore = rows.length > lim;
         const page = hasMore ? rows.slice(0, lim) : rows;
         const last = page[page.length - 1];
         const friends = page.map((f) => {
           const { parts, total } = friendParts(f);
-          const un = cleanName(f.username, 40).replace(/^@/, '');
           return {
             av: `${f._id}.${avatarSig(f._id)}`,
             name: cleanName(f.firstName, 48) || 'User',
-            username: /^[A-Za-z0-9_]{3,32}$/.test(un) ? un : '',
             joinedAt: f.createdAt instanceof Date ? f.createdAt.getTime() : null,
             total, parts,
             referred: whole(f.totalReferred),
