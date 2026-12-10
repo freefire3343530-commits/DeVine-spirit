@@ -8,7 +8,8 @@ import { ObjectId } from 'mongodb';
 import crypto from 'crypto';
 import { isMember } from '../lib/tg.js';
 import { bdTodayKey } from '../lib/dateUtils.js';
-import { refCheck, REF, REF_TOTAL } from '../lib/refReward.js';
+import { refCheck, REF, REF_TOTAL, REF_STEPS } from '../lib/refReward.js';
+import { avatarSig } from '../lib/avatarSig.js';
 
 // Pagination (cursor style): the app asks for ONE small page at a time and gets a `nextCursor` back.
 //  - never skip(): "give me 20 after this one" uses the index and costs the same on page 1 or page 500
@@ -20,6 +21,30 @@ const ID_CURSOR = /^[a-f0-9]{24}$/;
 const TASK_MIN_WAIT_SECONDS = 7; // the app makes people wait 8s before Claim; the server enforces a little less to allow for lag
 const signTask = (tgId, taskId, t) =>
   crypto.createHmac('sha256', crypto.createHash('sha256').update('taskstart:' + process.env.BOT_TOKEN).digest()).update(`${tgId}:${taskId}:${t}`).digest('hex');
+
+
+// ── Public friends list (Invite tab) ─────────────────────────────────────────────────────────────
+// READ ONLY. It never pays or changes anything: it only shows what lib/refReward.js + api/user.js already stored.
+// Only public fields leave the server: display name, @username, join date, reward amounts, the friend's own referral counters.
+// NEVER returned: telegramId, referCode, balances, IPs, fraud / lock / ban flags, tokens. The avatar is an opaque signed id.
+const FRIENDS_MAX = 20;
+const cleanName = (v, max) => Array.from(String(v == null ? '' : v).replace(/[\u0000-\u001f\u007f<>]/g, '').trim()).slice(0, max).join('');
+const whole = (n) => { n = Number(n); return Number.isFinite(n) && n > 0 ? Math.round(n) : 0; };
+
+// What THIS friend paid the referrer, split by step. Steps come from the paid-flags lib/refReward.js sets (flag is flipped
+// right before the payment, so a flag means "paid"). refBonusGenerated is the real total that was credited; anything it holds beyond
+// the known steps is the join reward (or a reward of an older referral version, shown as "Other"), so the lines always add up.
+function friendParts(f) {
+  const p = f.refProg || {};
+  const parts = [];
+  let steps = 0;
+  for (const m of REF_STEPS) if (p[m]) { parts.push({ k: m, v: REF[m] }); steps += REF[m]; }
+  const gen = typeof f.refBonusGenerated === 'number' ? whole(f.refBonusGenerated) : null;
+  let rest = gen === null ? (p.join ? REF.join : 0) : Math.max(0, gen - steps);
+  if (rest > 0 && p.join) { const j = Math.min(rest, REF.join); parts.unshift({ k: 'join', v: j }); rest -= j; }
+  if (rest > 0) parts.push({ k: 'other', v: rest });
+  return { parts, total: parts.reduce((s, x) => s + x.v, 0) };
+}
 
 const BOT_LINK = 'http://t.me/DeVine_spirit_bot/OpenPlay';
 export default async function handler(req, res) {
@@ -48,6 +73,42 @@ export default async function handler(req, res) {
 
     if (req.method === 'GET') {
       const { type } = req.query;
+
+      if (type === 'friends') {
+        // One small page of the people who joined through MY link, newest first. Cursor = "<createdAt ms>_<_id>" (uses the
+        // users.referredBy+createdAt index; no skip(), no countDocuments()). Banned accounts are left out.
+        const lim = Math.min(FRIENDS_MAX, Math.max(1, parseInt(req.query.limit, 10) || 10));
+        const q = { referredBy: String(telegramId), isBanned: { $ne: true } };
+        const cur = String(req.query.after || '');
+        if (cur) {
+          if (!REF_CURSOR.test(cur)) return res.status(400).json({ error: 'bad_request' });
+          const [ms, oid] = cur.split('_');
+          const at = new Date(Number(ms));
+          q.$or = [{ createdAt: { $lt: at } }, { createdAt: at, _id: { $lt: new ObjectId(oid) } }];
+        }
+        const rows = await users.find(q).sort({ createdAt: -1, _id: -1 }).limit(lim + 1)
+          .project({ firstName: 1, username: 1, createdAt: 1, refProg: 1, refBonusGenerated: 1, totalReferred: 1, totalRefEarnedEG: 1 }).toArray();
+        const hasMore = rows.length > lim;
+        const page = hasMore ? rows.slice(0, lim) : rows;
+        const last = page[page.length - 1];
+        const friends = page.map((f) => {
+          const { parts, total } = friendParts(f);
+          const un = cleanName(f.username, 40).replace(/^@/, '');
+          return {
+            av: `${f._id}.${avatarSig(f._id)}`,
+            name: cleanName(f.firstName, 48) || 'User',
+            username: /^[A-Za-z0-9_]{3,32}$/.test(un) ? un : '',
+            joinedAt: f.createdAt instanceof Date ? f.createdAt.getTime() : null,
+            total, parts,
+            referred: whole(f.totalReferred),
+            earned: whole(f.totalRefEarnedEG),
+          };
+        });
+        return res.status(200).json({
+          success: true, friends, totalReferred: user.totalReferred || 0,
+          nextCursor: hasMore && last?.createdAt instanceof Date ? `${last.createdAt.getTime()}_${last._id}` : null,
+        });
+      }
 
       if (type === 'refer') {
         // Only counters stored on the user document: no list of friends, no extra query (cheap + private)
