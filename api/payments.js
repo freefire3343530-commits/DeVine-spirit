@@ -13,7 +13,7 @@ import { isCronAuthorized } from '../lib/cronAuth.js';
 import { TON_RECEIVE_ADDRESS, randomTonMemo, buildTonDeepLink, fetchRecentTonTransactions, tonAddressLooksValid, tonDiag } from '../lib/tonPay.js';
 
 // ===== EDIT HERE =====
-export const TASK_REWARD_MM = 10;            // $Devine every completion of a user-created task pays
+export const TASK_REWARD_MM = 20;            // $Devine every completion of a user-created task pays
 export const TASK_PACKAGES = {               // taskCount completions for X TON
   100:  { taskCount: 100,  priceNanoTon: 150_000_000 },
   200:  { taskCount: 200,  priceNanoTon: 300_000_000 },
@@ -283,4 +283,4 @@ async function checkTaskCreate(db, txs, now) {
     if (await createTaskForOrder(orders, tasks, o, now)) matched++;
   }
   return { scanned: txs.length, expired: expired.modifiedCount, matched, recovered, flagged };
-}
+       }
