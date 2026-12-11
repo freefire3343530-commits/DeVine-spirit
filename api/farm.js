@@ -12,11 +12,12 @@
 import crypto from 'crypto';
 import { cyInc, cyMin } from '../lib/cycleStats.js';
 import { getDb } from '../lib/mongodb.js';
+import { releaseExpiredLock } from '../lib/autoLock.js';
 import { verifyTelegramInit } from '../lib/auth.js';
 import { detectBotPattern, lockForBotPattern, AD_CLAIM_HISTORY_KEEP } from '../lib/botGuard.js';
 import { trapHit, decoyFieldsIn } from '../lib/traps.js';
 import { humanNeeded } from '../lib/humanCheck.js';
-import { SPIRIT_CFG, SPIRIT_IDS } from '../lib/spiritCfg.js';
+import { SPIRIT_CFG, SPIRIT_IDS, INT_SPIRITS } from '../lib/spiritCfg.js';
 import { adS2SOn, takeAdCredit, giveCreditBack } from '../lib/adProof.js';
 
 // ===== EDIT HERE: ad anti-cheat (the ads are short, so the minimum is small) =====
@@ -25,7 +26,7 @@ const TOKEN_MAX_AGE_SECONDS = 900; // token expires
 const COOLDOWN_SECONDS = 5;        // min gap between two paid claims of one user
 // ========================================================================================================
 
-const AD_NETS = ['adsgram', 'gigapub'];   // Adsgram rewarded block 60919 (S2S-checkable) | GigaPub (no S2S)
+const AD_NETS = ['adsgram', 'gigapub', 'adsgram_int'];   // Adsgram rewarded block 60919 (S2S-checkable) | GigaPub (no S2S) | Adsgram interstitial int-60809 (lower 3 Spirits, see INT_SPIRITS)
 const signStart = (tgId, spiritId, t, net = 'adsgram') =>
   crypto.createHmac('sha256', crypto.createHash('sha256').update('farmtoken:' + process.env.BOT_TOKEN).digest()).update(`${tgId}:${spiritId}:${net}:${t}`).digest('hex');
 const sigOk = (a, b) => { const x = Buffer.from(String(a)), y = Buffer.from(String(b)); return x.length === y.length && crypto.timingSafeEqual(x, y); };
@@ -67,7 +68,7 @@ export default async function handler(req, res) {
   const tgId = String(telegramId);
   const db = await getDb();
   const users = db.collection('users');
-  let user = await users.findOne({ telegramId: tgId });
+  let user = await releaseExpiredLock(users, await users.findOne({ telegramId: tgId }));
   if (!user) return res.status(404).json({ error: 'User not found' });
   if (user.isBanned) return res.status(403).json({ error: 'Account banned' });
   user = await ensureFarm(users, user);
@@ -95,6 +96,9 @@ export default async function handler(req, res) {
   // FIX: with S2S ON only Adsgram can be proven. A script could simply send network:'gigapub' and skip the proof, so GigaPub is refused here.
   // (The app then uses Adsgram only. Set FARM_GIGAPUB=1 in Render if you accept GigaPub claims WITHOUT proof.)
   if (net === 'gigapub' && adS2SOn() && process.env.FARM_GIGAPUB !== '1') return res.status(400).json({ error: 'gigapub_disabled' });
+  // 📺 the Spirit decides the ad type, never the client: lower Spirits = interstitial, big Spirits = rewarded
+  const isInt = INT_SPIRITS.includes(id);
+  if (isInt !== (net === 'adsgram_int')) return res.status(400).json({ error: 'wrong_ad_type' });
   const p = `spiritFarm.${id}`;
 
   if (user.accountLocked) return res.status(403).json({ error: 'account_locked' });
@@ -108,7 +112,40 @@ export default async function handler(req, res) {
     return res.status(200).json({ success: true, startTime: t, signature: signStart(tgId, id, t, net) });
   }
 
-  // ── claim step 2: verify the ad token + timing, then pay ──
+  // ── claim step 2 (interstitial Spirits): NO timer, NO watch-time rule, NO bot-pattern lock, NO S2S. ──
+  // An interstitial can be closed in a second, so "watch time" proves nothing and only banned real users. The signed one-time token
+  // + the Spirit's own cycle timer (one claim per cycle) are the protection.
+  if (isInt) {
+    const sNum = Number(req.body?.startTime);
+    const sig = req.body?.signature;
+    if (!sNum || !sig) return res.status(400).json({ error: 'ad_required' });
+    if (!sigOk(signStart(tgId, id, sNum, net), sig)) return res.status(400).json({ error: 'invalid_ad_token' });
+    const age = (Date.now() - sNum) / 1000;
+    if (!(age >= 0)) return res.status(400).json({ error: 'invalid_ad_token' });
+    if (age > TOKEN_MAX_AGE_SECONDS) return res.status(400).json({ error: 'ad_token_expired' });
+    const nowI = new Date();
+    const ir = await users.findOneAndUpdate(
+      {
+        telegramId: tgId,
+        spirits: id,
+        $and: [
+          { $or: [{ [`${p}.nextClaimAt`]: null }, { [`${p}.nextClaimAt`]: { $lte: nowI } }] },
+          { $or: [{ lastAdStartUsed: { $exists: false } }, { lastAdStartUsed: { $lt: sNum } }] },
+        ],
+      },
+      {
+        $inc: { egBalance: cfg.reward, spiritEarned: cfg.reward, spiritClaimCount: 1, totalAdsWatched: 1, ...cyInc('spirit', cfg.reward) },
+        $min: cyMin(),
+        $set: { [`${p}.nextClaimAt`]: new Date(nowI.getTime() + cfg.hours * 3600 * 1000), [`spiritClaims.${id}`]: nowI, lastAdStartUsed: sNum },
+      },
+      { returnDocument: 'after' }
+    );
+    const iu = ir?.value || ir;
+    if (!iu || !iu.telegramId) return res.status(400).json({ error: 'Already claimed or not ready' });
+    return res.status(200).json({ success: true, spiritId: id, reward: cfg.reward, balance: iu.egBalance, farm: view(iu) });
+  }
+
+  // ── claim step 2 (big Spirits, rewarded ad): verify the ad token + timing, then pay ──
   const startNum = Number(req.body?.startTime);
   const signature = req.body?.signature;
   if (!startNum || !signature) return res.status(400).json({ error: 'ad_required' });
