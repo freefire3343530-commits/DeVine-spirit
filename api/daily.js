@@ -1,7 +1,6 @@
 import { cyInc, cyMin } from '../lib/cycleStats.js';
 import { refCheck } from '../lib/refReward.js';
 import { getDb } from '../lib/mongodb.js';
-import { releaseExpiredLock } from '../lib/autoLock.js';
 import { verifyTelegramInit } from '../lib/auth.js';
 import { bdTodayKey } from '../lib/dateUtils.js';
 import { SPIRIT_CFG, FIRST_CLAIM_READY } from '../lib/spiritCfg.js';
@@ -47,7 +46,7 @@ export default async function handler(req, res) {
   try {
     const db = await getDb();
     const users = db.collection('users');
-    const user = await releaseExpiredLock(users, await users.findOne({ telegramId: String(telegramId) }));   // ⏳ a stale automatic lock heals itself (lib/autoLock.js)
+    const user = await users.findOne({ telegramId: String(telegramId) });
     if (!user) return res.status(404).json({ error: 'User not found' });
     if (user.isBanned) return res.status(403).json({ error: 'Account banned' });
 
