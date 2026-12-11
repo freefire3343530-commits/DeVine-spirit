@@ -4,7 +4,7 @@
 //   Buying a Spirit stays in api/daily.js (claimSpirit / buySpirit). Every claim needs one finished ad: Adsgram block 60919 or GigaPub (picked at random by the app).
 //
 //   POST /api/farm { action:'state' }                                  -> every Spirit: owned, readyAt, reward
-//   POST /api/farm { action:'start', spiritId, network }                       -> signed ad token (call it when the ad is tapped). network = 'adsgram' | 'gigapub' | 'adsgram_int'
+//   POST /api/farm { action:'start', spiritId, network }                       -> signed ad token (call it when the ad is tapped). network = 'adsgram' | 'gigapub'
 //   POST /api/farm { action:'claim', spiritId, network, startTime, signature } -> pays cfg.reward once, starts the next cycle
 //   GET  /api/farm?telegramId=..&initData=..                           -> same as 'state'
 //
@@ -14,6 +14,7 @@ import { cyInc, cyMin } from '../lib/cycleStats.js';
 import { getDb } from '../lib/mongodb.js';
 import { verifyTelegramInit } from '../lib/auth.js';
 import { detectBotPattern, lockForBotPattern, AD_CLAIM_HISTORY_KEEP } from '../lib/botGuard.js';
+import { trapHit, decoyFieldsIn } from '../lib/traps.js';
 import { humanNeeded } from '../lib/humanCheck.js';
 import { SPIRIT_CFG, SPIRIT_IDS } from '../lib/spiritCfg.js';
 import { adS2SOn, takeAdCredit, giveCreditBack } from '../lib/adProof.js';
@@ -24,8 +25,7 @@ const TOKEN_MAX_AGE_SECONDS = 900; // token expires
 const COOLDOWN_SECONDS = 5;        // min gap between two paid claims of one user
 // ========================================================================================================
 
-const AD_NETS = ['adsgram', 'gigapub', 'adsgram_int'];   // Adsgram rewarded block 60919 (S2S-checkable) | GigaPub (no S2S) | Adsgram interstitial int-60809 (no S2S: Adsgram sends no callback for interstitials)
-const MIN_WATCH_SECONDS_INT = 1;   // interstitials can be closed early, so the minimum is smaller
+const AD_NETS = ['adsgram', 'gigapub'];   // Adsgram rewarded block 60919 (S2S-checkable) | GigaPub (no S2S)
 const signStart = (tgId, spiritId, t, net = 'adsgram') =>
   crypto.createHmac('sha256', crypto.createHash('sha256').update('farmtoken:' + process.env.BOT_TOKEN).digest()).update(`${tgId}:${spiritId}:${net}:${t}`).digest('hex');
 const sigOk = (a, b) => { const x = Buffer.from(String(a)), y = Buffer.from(String(b)); return x.length === y.length && crypto.timingSafeEqual(x, y); };
@@ -76,18 +76,22 @@ export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
 
   const { action } = req.body || {};
+  // 🪤 trap: the real app never sends reward/price/hours/balance fields, so this is a hand-edited request
+  const decoys = decoyFieldsIn(req.body);
+  if (decoys.length) { await trapHit(db, tgId, 'tampered_request', `spirit farm: ${decoys.join(',')}`); return res.status(400).json({ error: 'Bad request' }); }
 
   if (action === 'state') return res.status(200).json({ success: true, farm: view(user) });
 
   if (action !== 'start' && action !== 'claim') {
+    await trapHit(db, tgId, 'unknown_action', `spirit farm: ${String(action).slice(0, 40)}`);   // 🪤 the app only sends state / start / claim
     return res.status(400).json({ error: 'Unknown action' });
   }
 
   const id = String(req.body?.spiritId || '');
-  if (!Object.prototype.hasOwnProperty.call(SPIRIT_CFG, id)) return res.status(400).json({ error: 'Invalid spirit' });
+  if (!Object.prototype.hasOwnProperty.call(SPIRIT_CFG, id)) { await trapHit(db, tgId, 'bad_spirit_id', id.slice(0, 40)); return res.status(400).json({ error: 'Invalid spirit' }); }
   const cfg = SPIRIT_CFG[id];
   const net = req.body?.network === undefined ? 'adsgram' : String(req.body.network);
-  if (!AD_NETS.includes(net)) return res.status(400).json({ error: 'Invalid network' });
+  if (!AD_NETS.includes(net)) { await trapHit(db, tgId, 'bad_ad_network', net.slice(0, 40)); return res.status(400).json({ error: 'Invalid network' }); }
   // FIX: with S2S ON only Adsgram can be proven. A script could simply send network:'gigapub' and skip the proof, so GigaPub is refused here.
   // (The app then uses Adsgram only. Set FARM_GIGAPUB=1 in Render if you accept GigaPub claims WITHOUT proof.)
   if (net === 'gigapub' && adS2SOn() && process.env.FARM_GIGAPUB !== '1') return res.status(400).json({ error: 'gigapub_disabled' });
@@ -112,7 +116,7 @@ export default async function handler(req, res) {
   const elapsed = (Date.now() - startNum) / 1000;
   if (!(elapsed >= 0)) return res.status(400).json({ error: 'invalid_ad_token' });
   if (elapsed > TOKEN_MAX_AGE_SECONDS) return res.status(400).json({ error: 'ad_token_expired' });
-  if (elapsed < (net === 'adsgram_int' ? MIN_WATCH_SECONDS_INT : MIN_WATCH_SECONDS)) return res.status(400).json({ error: 'watch_time_too_short' });
+  if (elapsed < MIN_WATCH_SECONDS) return res.status(400).json({ error: 'watch_time_too_short' });
   if (user.lastAdClaimAt && Date.now() - new Date(user.lastAdClaimAt).getTime() < COOLDOWN_SECONDS * 1000) return res.status(400).json({ error: 'ad_cooldown' });
 
   const w = Math.round(elapsed * 10) / 10;
