@@ -4,7 +4,7 @@
 //   Buying a Spirit stays in api/daily.js (claimSpirit / buySpirit). Every claim needs one finished ad: Adsgram block 60919 or GigaPub (picked at random by the app).
 //
 //   POST /api/farm { action:'state' }                                  -> every Spirit: owned, readyAt, reward
-//   POST /api/farm { action:'start', spiritId, network }                       -> signed ad token (call it when the ad is tapped). network = 'adsgram' | 'gigapub'
+//   POST /api/farm { action:'start', spiritId, network }                       -> signed ad token (call it when the ad is tapped). network = 'adsgram' | 'gigapub' | 'adsgram_int'
 //   POST /api/farm { action:'claim', spiritId, network, startTime, signature } -> pays cfg.reward once, starts the next cycle
 //   GET  /api/farm?telegramId=..&initData=..                           -> same as 'state'
 //
@@ -25,7 +25,8 @@ const TOKEN_MAX_AGE_SECONDS = 900; // token expires
 const COOLDOWN_SECONDS = 5;        // min gap between two paid claims of one user
 // ========================================================================================================
 
-const AD_NETS = ['adsgram', 'gigapub'];   // Adsgram rewarded block 60919 (S2S-checkable) | GigaPub (no S2S)
+const AD_NETS = ['adsgram', 'gigapub', 'adsgram_int'];   // Adsgram rewarded block 60919 (S2S-checkable) | GigaPub (no S2S) | Adsgram interstitial int-60809 (no S2S: Adsgram sends no callback for interstitials)
+const MIN_WATCH_SECONDS_INT = 1;   // interstitials can be closed early, so the minimum is smaller
 const signStart = (tgId, spiritId, t, net = 'adsgram') =>
   crypto.createHmac('sha256', crypto.createHash('sha256').update('farmtoken:' + process.env.BOT_TOKEN).digest()).update(`${tgId}:${spiritId}:${net}:${t}`).digest('hex');
 const sigOk = (a, b) => { const x = Buffer.from(String(a)), y = Buffer.from(String(b)); return x.length === y.length && crypto.timingSafeEqual(x, y); };
@@ -116,7 +117,7 @@ export default async function handler(req, res) {
   const elapsed = (Date.now() - startNum) / 1000;
   if (!(elapsed >= 0)) return res.status(400).json({ error: 'invalid_ad_token' });
   if (elapsed > TOKEN_MAX_AGE_SECONDS) return res.status(400).json({ error: 'ad_token_expired' });
-  if (elapsed < MIN_WATCH_SECONDS) return res.status(400).json({ error: 'watch_time_too_short' });
+  if (elapsed < (net === 'adsgram_int' ? MIN_WATCH_SECONDS_INT : MIN_WATCH_SECONDS)) return res.status(400).json({ error: 'watch_time_too_short' });
   if (user.lastAdClaimAt && Date.now() - new Date(user.lastAdClaimAt).getTime() < COOLDOWN_SECONDS * 1000) return res.status(400).json({ error: 'ad_cooldown' });
 
   const w = Math.round(elapsed * 10) / 10;
