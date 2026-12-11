@@ -12,7 +12,6 @@ import { bdTodayKey } from '../lib/dateUtils.js';
 import crypto from 'crypto';
 import { refCheck } from '../lib/refReward.js';
 import { detectBotPattern, lockForBotPattern, AD_CLAIM_HISTORY_KEEP } from '../lib/botGuard.js';
-import { trapHit, decoyFieldsIn } from '../lib/traps.js';
 import { humanNeeded } from '../lib/humanCheck.js';
 
 // Anti-cheat (ported from NEWTUBE): the app must call action:'start' when an ad is tapped; the server signs
@@ -118,10 +117,8 @@ export default async function handler(req, res) {
     if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
 
     const { network, action, startTime, signature, viewMs } = req.body;
-    const decoys = decoyFieldsIn(req.body); // 🪤 the app never sends a reward / amount field with an ad
-    if (decoys.length) { await trapHit(db, tgId, 'tampered_request', `ads: ${decoys.join(',')}`); return res.status(400).json({ error: 'Bad request' }); }
     const cfg = AD_NETWORKS[network];
-    if (!cfg) { await trapHit(db, tgId, 'bad_ad_network', String(network).slice(0, 40)); return res.status(400).json({ error: 'Invalid network' }); }
+    if (!cfg) return res.status(400).json({ error: 'Invalid network' });
     if (user.accountLocked) return res.status(403).json({ error: 'account_locked' });
     if (humanNeeded(user, 'claim')) return res.status(403).json({ error: 'human_check_required' }); // 🧑 bot fighter
 
