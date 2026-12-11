@@ -49,7 +49,8 @@ app.use(cors({
 }));
 
 // Health check — also use this URL for the free uptime pinger (keeps the server awake). Not rate limited, costs nothing.
-app.get('/health', (_req, res) => res.json({ ok: true, t: Date.now() }));
+// `up` = seconds since this server process started: a small number right after a slow reply means the host had just restarted / woken up.
+app.get('/health', (_req, res) => res.json({ ok: true, t: Date.now(), up: Math.round(process.uptime()) }));
 
 app.use(shieldIp);                                  // 🛡 1: webhook secret + per-IP limit (before the body is even read)
 app.use(express.json({ limit: '64kb' }));           // nobody needs a bigger body, and big bodies are a cheap way to hurt a small server
@@ -95,7 +96,8 @@ if (!process.env.WEBHOOK_SECRET) console.warn('⚠️  WEBHOOK_SECRET is not set
 const port = process.env.PORT || 3000;
 const server = app.listen(port, () => {
   console.log(`DeVine Spirit API listening on :${port}`);
-  getDb().then(() => console.log('MongoDB connected (warm)')).catch((e) => console.error('MongoDB warm-up failed:', e.message)); // first tap is no longer slow
+  console.log(`[boot] listening after ${process.uptime().toFixed(1)}s (module loading)`);
+  getDb().then(() => console.log(`[boot] MongoDB connected (warm) after ${process.uptime().toFixed(1)}s`)).catch((e) => console.error('MongoDB warm-up failed:', e.message)); // first tap is no longer slow
   // Keep-awake ping while the server is up. NOTE: a sleeping free server cannot wake itself, so ALSO add an
   // external pinger (UptimeRobot / cron-job.org) hitting <your-url>/health every 5 minutes.
   const self = (process.env.RENDER_EXTERNAL_URL || process.env.PUBLIC_URL || '').replace(/\/+$/, '');
