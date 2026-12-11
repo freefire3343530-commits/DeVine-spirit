@@ -2,7 +2,7 @@
 // (GitHub repo te ei path e file ta rakhbe: server.js)
 // DeVine Spirit API — standalone Express server (no Vercel needed).
 // Runs on any Node host: Render, Railway, VPS, etc.
-// 🛡 Protected by lib/shield.js (rate limits, auto-block, webhook secret) + lib/traps.js (honeypot URLs) + crash guards below.
+// 🛡 Protected by lib/shield.js (rate limits, auto-block, webhook secret) + crash guards below.
 import express from 'express';
 import cors from 'cors';
 
@@ -22,7 +22,6 @@ import ads from './api/ads.js';
 import dns from 'node:dns';
 dns.setDefaultResultOrder('ipv4first');   // avoids "fetch failed" when a host's IPv6 route to Telegram/Mongo is broken
 import { shieldIp, shieldUser } from './lib/shield.js';
-import { HONEYPOT_PATHS, honeypotHit } from './lib/traps.js';
 import { verifyTelegramInit } from './lib/auth.js';
 import { sanitizeInput } from './lib/sanitize.js';
 import { getDb } from './lib/mongodb.js';
@@ -62,14 +61,6 @@ app.all('/api/:name', async (req, res) => {
   const name = req.params.name;
   const handler = Object.prototype.hasOwnProperty.call(routes, name) ? routes[name] : null; // 'constructor' & co. are not routes
   if (!handler) {
-    // 🪤 honeypot: decoy URLs the real app never calls. Logged (and the user is flagged if a valid session came with it), then answered like any unknown URL.
-    if (HONEYPOT_PATHS.includes(name)) {
-      try {
-        const src = req.method === 'GET' ? req.query : (req.body || {});
-        const tg = verifyTelegramInit(typeof src?.initData === 'string' ? src.initData : '');
-        await honeypotHit(await getDb(), req, name, tg?.id ? String(tg.id) : null);
-      } catch { /* a trap must never break the server */ }
-    }
     return res.status(404).json({ error: 'Not found' });
   }
   try {
