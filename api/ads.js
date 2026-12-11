@@ -7,7 +7,6 @@
 
 import { cyInc, cyMin } from '../lib/cycleStats.js';
 import { getDb } from '../lib/mongodb.js';
-import { releaseExpiredLock } from '../lib/autoLock.js';
 import { verifyTelegramInit } from '../lib/auth.js';
 import { bdTodayKey } from '../lib/dateUtils.js';
 import crypto from 'crypto';
@@ -99,7 +98,7 @@ export default async function handler(req, res) {
   try {
     const db = await getDb();
     const users = db.collection('users');
-    const user = await releaseExpiredLock(users, await users.findOne({ telegramId: tgId }));
+    const user = await users.findOne({ telegramId: tgId });
     if (!user) return res.status(404).json({ error: 'User not found' });
     if (user.isBanned) return res.status(403).json({ error: 'Account banned' });
 
@@ -235,4 +234,4 @@ export default async function handler(req, res) {
     console.error('ads.js error:', err);
     return res.status(500).json({ error: 'Server error' });
   }
-}
+  }
