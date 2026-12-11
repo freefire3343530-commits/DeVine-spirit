@@ -24,7 +24,7 @@ const MAX_IP_SWITCHES = 2;
 // FIX: the app never reads these, and some are private: multiAccountSiblings = Telegram ids of OTHER people, signupIp = the user's IP.
 // Before, GET/POST /api/user returned the whole document, so anyone could read their own fraud flags and the ids of the accounts linked to them.
 const PRIVATE_FIELDS = ['signupIp', 'ipFallbackFlag', 'multiAccountFlag', 'multiAccountSiblings', 'multiAccountFingerprint', 'multiAccountClearedAt', 'multiAccountClearedBy',
-  'accountLockedReason', 'accountLockedAt', 'botSuspectCount', 'botSuspectAt', 'botReviewAt', 'trapHits', 'trapLog', 'lastTrapAt', 'lastTrapAlertAt',
+  'accountLockedReason', 'accountLockedAt', 'botSuspectCount', 'botSuspectAt', 'botReviewAt',
   'humanNonces', 'humanLastNonce', 'humanFails', 'recentAdClaims', 'recentReferralSignups', 'refBonusGenerated', 'wdBurstFlag', 'wdBurstFlaggedAt', 'lastNotifiedDay', 'botBlocked', 'lastAdStartUsed'];
 const publicUser = (u) => { if (!u || typeof u !== 'object') return u; const o = { ...u }; for (const k of PRIVATE_FIELDS) delete o[k]; return o; };
 
