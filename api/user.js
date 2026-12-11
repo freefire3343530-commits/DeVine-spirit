@@ -170,9 +170,7 @@ export default async function handler(req, res) {
 
       // bot-farm guard: many NEW accounts from one IP in minutes -> locked (no withdraw / rewards) until admin reviews
       const { count: ipSignups } = await recordSignupAndCheckVelocity(db, clientIp);
-      if (ipSignups >= IP_SIGNUP_VELOCITY_THRESHOLD) {
-        newUser.accountLocked = true; newUser.accountLockedAt = new Date(); newUser.accountLockedReason = 'ip_signup_velocity';
-      }
+      // AUTO-LOCK REMOVED: many real phones share one carrier IP in Bangladesh. The admin is still alerted below.
       alertIpSignupVelocity(clientIp, ipSignups, tgId); // tells the admin (first time + every 10th)
 
       // 1) find the referrer (READ ONLY here, nobody is paid yet). referCode must be a plain string: an object like
