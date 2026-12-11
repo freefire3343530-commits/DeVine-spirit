@@ -14,7 +14,6 @@ import { cyInc, cyMin } from '../lib/cycleStats.js';
 import { getDb } from '../lib/mongodb.js';
 import { verifyTelegramInit } from '../lib/auth.js';
 import { detectBotPattern, lockForBotPattern, AD_CLAIM_HISTORY_KEEP } from '../lib/botGuard.js';
-import { trapHit, decoyFieldsIn } from '../lib/traps.js';
 import { humanNeeded } from '../lib/humanCheck.js';
 import { SPIRIT_CFG, SPIRIT_IDS } from '../lib/spiritCfg.js';
 import { adS2SOn, takeAdCredit, giveCreditBack } from '../lib/adProof.js';
@@ -77,22 +76,18 @@ export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
 
   const { action } = req.body || {};
-  // 🪤 trap: the real app never sends reward/price/hours/balance fields, so this is a hand-edited request
-  const decoys = decoyFieldsIn(req.body);
-  if (decoys.length) { await trapHit(db, tgId, 'tampered_request', `spirit farm: ${decoys.join(',')}`); return res.status(400).json({ error: 'Bad request' }); }
 
   if (action === 'state') return res.status(200).json({ success: true, farm: view(user) });
 
   if (action !== 'start' && action !== 'claim') {
-    await trapHit(db, tgId, 'unknown_action', `spirit farm: ${String(action).slice(0, 40)}`);   // 🪤 the app only sends state / start / claim
     return res.status(400).json({ error: 'Unknown action' });
   }
 
   const id = String(req.body?.spiritId || '');
-  if (!Object.prototype.hasOwnProperty.call(SPIRIT_CFG, id)) { await trapHit(db, tgId, 'bad_spirit_id', id.slice(0, 40)); return res.status(400).json({ error: 'Invalid spirit' }); }
+  if (!Object.prototype.hasOwnProperty.call(SPIRIT_CFG, id)) return res.status(400).json({ error: 'Invalid spirit' });
   const cfg = SPIRIT_CFG[id];
   const net = req.body?.network === undefined ? 'adsgram' : String(req.body.network);
-  if (!AD_NETS.includes(net)) { await trapHit(db, tgId, 'bad_ad_network', net.slice(0, 40)); return res.status(400).json({ error: 'Invalid network' }); }
+  if (!AD_NETS.includes(net)) return res.status(400).json({ error: 'Invalid network' });
   // FIX: with S2S ON only Adsgram can be proven. A script could simply send network:'gigapub' and skip the proof, so GigaPub is refused here.
   // (The app then uses Adsgram only. Set FARM_GIGAPUB=1 in Render if you accept GigaPub claims WITHOUT proof.)
   if (net === 'gigapub' && adS2SOn() && process.env.FARM_GIGAPUB !== '1') return res.status(400).json({ error: 'gigapub_disabled' });
