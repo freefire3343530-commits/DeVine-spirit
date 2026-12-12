@@ -3,6 +3,7 @@
 //   GET  /api/human?telegramId=..&initData=..                         -> { ok, challenge:{ token, question, options } }
 //   POST /api/human { telegramId, initData, action:'verify', token, answer } -> { ok:true } or { ok:false, error, challenge }
 import { getDb } from '../lib/mongodb.js';
+import { releaseExpiredLock } from '../lib/autoLock.js';
 import { verifyTelegramInit } from '../lib/auth.js';
 import { makeChallenge, checkAnswer, lockForHumanFail, HUMAN } from '../lib/humanCheck.js';
 
@@ -17,7 +18,7 @@ export default async function handler(req, res) {
 
   const db = await getDb();
   const users = db.collection('users');
-  const user = await users.findOne({ telegramId: tgId }, { projection: { telegramId: 1, username: 1, egBalance: 1, isBanned: 1, accountLocked: 1, humanFails: 1 } });
+  const user = await releaseExpiredLock(users, await users.findOne({ telegramId: tgId }, { projection: { telegramId: 1, username: 1, egBalance: 1, isBanned: 1, accountLocked: 1, accountLockedAt: 1, accountLockedReason: 1, humanFails: 1 } }));
   if (!user) return res.status(404).json({ ok: false, error: 'User not found' });
   if (user.isBanned) return res.status(403).json({ ok: false, error: 'Account banned' });
   if (user.accountLocked) return res.status(403).json({ ok: false, error: 'account_locked' });
