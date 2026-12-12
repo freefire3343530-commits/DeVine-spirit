@@ -220,6 +220,30 @@ async function createTaskForOrder(orders, tasks, o, now) {
   return true;
 }
 
+// Admin recovery: a real payment arrived but was not matched automatically (wrong/missing memo, underpaid, late ...).
+// The admin picks the order and this credits it. Same guarantees as the cron: one order -> one task, ever.
+export async function creditOrderManually(db, orderId, dep) {
+  const orders = db.collection('taskCreateOrders');
+  const tasks = db.collection('tasks');
+  const now = new Date();
+  const claimed = await orders.findOneAndUpdate(
+    { _id: orderId, status: { $in: ['pending', 'expired'] } },
+    { $set: { status: 'paid', paidAt: now, txHash: dep?._id || null, receivedNanoTon: dep?.amountNanoTon || null, paidLate: true, manualCredit: true }, $unset: { cancelledByUser: '' } },
+    { returnDocument: 'after' }
+  );
+  let o = claimed?.value !== undefined ? claimed.value : claimed;
+  if (!o) {
+    o = await orders.findOne({ _id: orderId });
+    if (!o) return { ok: false, error: 'order_not_found' };
+    if (o.status !== 'paid') return { ok: false, error: 'order_not_creditable' };
+    if (o.createdTaskId) return { ok: false, error: 'already_has_task' };
+    if (o.txHash && dep?._id && o.txHash !== dep._id) return { ok: false, error: 'order_paid_by_other_tx' };
+  }
+  const created = await createTaskForOrder(orders, tasks, o, now);
+  if (dep?._id) await db.collection('unmatchedTonDeposits').updateOne({ _id: dep._id }, { $set: { resolved: true, resolvedAt: now, resolvedOrderId: String(o._id) } });
+  return { ok: true, created, taskId: 'task_' + String(o._id) };
+}
+
 async function checkTaskCreate(db, txs, now) {
   const orders = db.collection('taskCreateOrders');
   const tasks = db.collection('tasks');
@@ -283,4 +307,4 @@ async function checkTaskCreate(db, txs, now) {
     if (await createTaskForOrder(orders, tasks, o, now)) matched++;
   }
   return { scanned: txs.length, expired: expired.modifiedCount, matched, recovered, flagged };
-       }
+                                                                                                       }
