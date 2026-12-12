@@ -3,6 +3,7 @@
 
 import { cyInc, cyMin } from '../lib/cycleStats.js';
 import { getDb } from '../lib/mongodb.js';
+import { releaseExpiredLock } from '../lib/autoLock.js';
 import { verifyTelegramInit } from '../lib/auth.js';
 import { ObjectId } from 'mongodb';
 import crypto from 'crypto';
@@ -67,7 +68,7 @@ export default async function handler(req, res) {
     const users = db.collection('users');
     const tasksCol = db.collection('tasks');
 
-    const user = await users.findOne({ telegramId: String(telegramId) });
+    const user = await releaseExpiredLock(users, await users.findOne({ telegramId: String(telegramId) }));
     if (!user) return res.status(404).json({ error: 'User not found' });
     if (user.isBanned) return res.status(403).json({ error: 'Account banned' });
 
