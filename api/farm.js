@@ -4,8 +4,8 @@
 //   Buying a Spirit stays in api/daily.js (claimSpirit / buySpirit). Every claim needs one finished ad: Adsgram block 60919 or GigaPub (picked at random by the app).
 //
 //   POST /api/farm { action:'state' }                                  -> every Spirit: owned, readyAt, reward
-//   POST /api/farm { action:'start', spiritId, network }                       -> signed ad token (call it when the ad is tapped). network = 'adsgram' | 'gigapub'
-//   POST /api/farm { action:'claim', spiritId, network, startTime, signature } -> pays cfg.reward once, starts the next cycle
+//   POST /api/farm { action:'start', spiritId, network }                       -> signed ad token (call it when the ad is tapped). network = 'adsgram' | 'gigapub' | 'adsgram_init' (Leaf, Moon, Fire)
+//   POST /api/farm { action:'claim', spiritId, network, startTime, signature, viewMs } -> pays cfg.reward once, starts the next cycle
 //   GET  /api/farm?telegramId=..&initData=..                           -> same as 'state'
 //
 // Shower / Water / Pet are NOT here any more: they live in the app (client side, paid with Gold) and never change the reward.
@@ -24,9 +24,13 @@ import { adS2SOn, takeAdCredit, giveCreditBack } from '../lib/adProof.js';
 const MIN_WATCH_SECONDS = 4;       // an ad cannot be finished faster than this after the server issued the token
 const TOKEN_MAX_AGE_SECONDS = 900; // token expires
 const COOLDOWN_SECONDS = 5;        // min gap between two paid claims of one user
+// 📺 Interstitial ("init") Spirits (Leaf, Moon, Fire) follow the Gram Edge Farm rules for its small farms (Farm 1-3):
+const INIT_MIN_WATCH_SECONDS = 10;   // Edge: MIN_WATCH_SECONDS = 10 (token age AND the ad time measured by the app)
+const VIEW_TOLERANCE_SECONDS = 1.5;  // Edge: the app's ad time may not be longer than the token age (+ this)
+const INIT_COOLDOWN_SECONDS = 10;    // Edge: COOLDOWN_SECONDS = 10
 // ========================================================================================================
 
-const AD_NETS = ['adsgram', 'gigapub', 'adsgram_int'];   // Adsgram rewarded block 60919 (S2S-checkable) | GigaPub (no S2S) | Adsgram interstitial int-60809 (lower 3 Spirits, see INT_SPIRITS)
+const AD_NETS = ['adsgram', 'gigapub', 'adsgram_init'];   // Adsgram rewarded block 60919 (S2S-checkable) | GigaPub (no S2S) | Adsgram interstitial "init" int-60809 (lower 3 Spirits, see INT_SPIRITS)
 const signStart = (tgId, spiritId, t, net = 'adsgram') =>
   crypto.createHmac('sha256', crypto.createHash('sha256').update('farmtoken:' + process.env.BOT_TOKEN).digest()).update(`${tgId}:${spiritId}:${net}:${t}`).digest('hex');
 const sigOk = (a, b) => { const x = Buffer.from(String(a)), y = Buffer.from(String(b)); return x.length === y.length && crypto.timingSafeEqual(x, y); };
@@ -98,7 +102,7 @@ export default async function handler(req, res) {
   if (net === 'gigapub' && adS2SOn() && process.env.FARM_GIGAPUB !== '1') return res.status(400).json({ error: 'gigapub_disabled' });
   // 📺 the Spirit decides the ad type, never the client: lower Spirits = interstitial, big Spirits = rewarded
   const isInt = INT_SPIRITS.includes(id);
-  if (isInt !== (net === 'adsgram_int')) return res.status(400).json({ error: 'wrong_ad_type' });
+  if (isInt !== (net === 'adsgram_init')) return res.status(400).json({ error: 'wrong_ad_type' });
   const p = `spiritFarm.${id}`;
 
   if (user.accountLocked) return res.status(403).json({ error: 'account_locked' });
@@ -112,52 +116,29 @@ export default async function handler(req, res) {
     return res.status(200).json({ success: true, startTime: t, signature: signStart(tgId, id, t, net) });
   }
 
-  // ── claim step 2 (interstitial Spirits): NO timer, NO watch-time rule, NO bot-pattern lock, NO S2S. ──
-  // An interstitial can be closed in a second, so "watch time" proves nothing and only banned real users. The signed one-time token
-  // + the Spirit's own cycle timer (one claim per cycle) are the protection.
-  if (isInt) {
-    const sNum = Number(req.body?.startTime);
-    const sig = req.body?.signature;
-    if (!sNum || !sig) return res.status(400).json({ error: 'ad_required' });
-    if (!sigOk(signStart(tgId, id, sNum, net), sig)) return res.status(400).json({ error: 'invalid_ad_token' });
-    const age = (Date.now() - sNum) / 1000;
-    if (!(age >= 0)) return res.status(400).json({ error: 'invalid_ad_token' });
-    if (age > TOKEN_MAX_AGE_SECONDS) return res.status(400).json({ error: 'ad_token_expired' });
-    const nowI = new Date();
-    const ir = await users.findOneAndUpdate(
-      {
-        telegramId: tgId,
-        spirits: id,
-        $and: [
-          { $or: [{ [`${p}.nextClaimAt`]: null }, { [`${p}.nextClaimAt`]: { $lte: nowI } }] },
-          { $or: [{ lastAdStartUsed: { $exists: false } }, { lastAdStartUsed: { $lt: sNum } }] },
-        ],
-      },
-      {
-        $inc: { egBalance: cfg.reward, spiritEarned: cfg.reward, spiritClaimCount: 1, totalAdsWatched: 1, ...cyInc('spirit', cfg.reward) },
-        $min: cyMin(),
-        $set: { [`${p}.nextClaimAt`]: new Date(nowI.getTime() + cfg.hours * 3600 * 1000), [`spiritClaims.${id}`]: nowI, lastAdStartUsed: sNum },
-      },
-      { returnDocument: 'after' }
-    );
-    const iu = ir?.value || ir;
-    if (!iu || !iu.telegramId) return res.status(400).json({ error: 'Already claimed or not ready' });
-    return res.status(200).json({ success: true, spiritId: id, reward: cfg.reward, balance: iu.egBalance, farm: view(iu) });
-  }
-
-  // ── claim step 2 (big Spirits, rewarded ad): verify the ad token + timing, then pay ──
+  // ── claim step 2: verify the ad token + timing, then pay (same checks as Gram Edge Farm api/farm.js) ──
+  //    interstitial "init" Spirits (Leaf, Moon, Fire): token + 10 s timing + app ad time + cooldown + bot-pattern check, no S2S (Adsgram sends no callback for interstitials)
+  //    big Spirits (Sun, Star): rewarded ad, unchanged
   const startNum = Number(req.body?.startTime);
   const signature = req.body?.signature;
-  if (!startNum || !signature) return res.status(400).json({ error: 'ad_required' });
+  if (!startNum || !signature) return res.status(400).json({ error: isInt ? 'missing_ad_token' : 'ad_required' });
   if (!sigOk(signStart(tgId, id, startNum, net), signature)) return res.status(400).json({ error: 'invalid_ad_token' });
   const elapsed = (Date.now() - startNum) / 1000;
   if (!(elapsed >= 0)) return res.status(400).json({ error: 'invalid_ad_token' });
   if (elapsed > TOKEN_MAX_AGE_SECONDS) return res.status(400).json({ error: 'ad_token_expired' });
-  if (elapsed < MIN_WATCH_SECONDS) return res.status(400).json({ error: 'watch_time_too_short' });
-  if (user.lastAdClaimAt && Date.now() - new Date(user.lastAdClaimAt).getTime() < COOLDOWN_SECONDS * 1000) return res.status(400).json({ error: 'ad_cooldown' });
+  const MINW = isInt ? INIT_MIN_WATCH_SECONDS : MIN_WATCH_SECONDS;
+  if (elapsed < MINW) return res.status(400).json({ error: 'watch_time_too_short' });
+  let viewSec = null;
+  if (isInt) {
+    viewSec = Number(req.body?.viewMs) / 1000;
+    if (!Number.isFinite(viewSec) || viewSec < MINW) return res.status(400).json({ error: 'watch_time_too_short' });
+    if (viewSec > elapsed + VIEW_TOLERANCE_SECONDS) return res.status(400).json({ error: 'invalid_view_time' });
+  }
+  const cooldown = isInt ? INIT_COOLDOWN_SECONDS : COOLDOWN_SECONDS;
+  if (user.lastAdClaimAt && Date.now() - new Date(user.lastAdClaimAt).getTime() < cooldown * 1000) return res.status(400).json({ error: 'ad_cooldown' });
 
   const w = Math.round(elapsed * 10) / 10;
-  const sample = { s: startNum, c: Date.now(), w, v: w };
+  const sample = { s: startNum, c: Date.now(), w, v: viewSec != null ? Math.round(viewSec * 10) / 10 : w };
   const hit = detectBotPattern([...(user.recentAdClaims || []), sample]);
   if (hit) {
     const lk = await lockForBotPattern(db, tgId, hit, `Spirit farm · ${id}`, [...(user.recentAdClaims || []), sample]);
