@@ -2,7 +2,9 @@
 //   daily_adsgram_task : Adsgram Task block  task-60920   15 / day   (pinned on top of Tasks)
 //   daily_gigapub      : GigaPub rewarded ad (id 9406)    10 / day   30 $Devine
 //   daily_adsgram      : 10 / day total, 30 $Devine each.  Ad #1 = REWARDED block 60919 (S2S proof, timer, bot checks)
-//                        Ads #2-#10 = INTERSTITIAL block int-60809 (no S2S, no timer, no security checks)
+//                        Ads #2-#10 = INTERSTITIAL block int-60809 — SAME rules as the Spirit 1 (Leaf) claim in api/farm.js:
+//                        signed token + 10 s timing + ad time sent by the app + 10 s cooldown + bot-pattern check (no S2S: Adsgram sends no callback for interstitials).
+//                        The app only sends the claim when the ad was really shown (closed early / error = no claim = no reward; click on the ad and back = reward).
 // FILE PATH: api/ads.js
 // (GitHub repo te ei path e file ta rakhbe: api/ads.js)
 
@@ -22,6 +24,9 @@ const MIN_WATCH_SECONDS = 5;      // min ad on-screen time (short video ads exis
 const VIEW_TOLERANCE_SECONDS = 1.5;
 const COOLDOWN_SECONDS = 5;       // min gap between two claims (same gap as the Spirit claim in api/farm.js)
 const TOKEN_MAX_AGE_SECONDS = 300;
+// 📺 Interstitial daily ads (#2-#10): same numbers as the Spirit 1 (Leaf) claim in api/farm.js (INIT_MIN_WATCH_SECONDS / INIT_COOLDOWN_SECONDS)
+const INT_MIN_WATCH_SECONDS = 10;   // token age AND the ad time measured by the app
+const INT_COOLDOWN_SECONDS = 10;    // min gap between two paid ads
 const signStart = (tgId, network, t) =>
   crypto.createHmac('sha256', crypto.createHash('sha256').update('adtoken:' + process.env.BOT_TOKEN).digest()).update(`${tgId}:${network}:${t}`).digest('hex');
 
@@ -123,10 +128,10 @@ export default async function handler(req, res) {
     if (!cfg) return res.status(400).json({ error: 'Invalid network' });
     if (user.accountLocked) return res.status(403).json({ error: 'account_locked' });
 
-    // Interstitial stage (Adsgram int-60809): after the first rewarded ad of the day, the rest have no S2S / token / timer / bot / human checks.
+    // Interstitial stage (Adsgram int-60809): after the first rewarded ad of the day, the rest follow the Spirit 1 (Leaf) rules (token + 10 s timing + cooldown + bot pattern, no S2S).
     const watchedNow = user.adTasks?.[today]?.[network] || 0;
     const isInt = !!cfg.rewardedFirst && watchedNow >= cfg.rewardedFirst;
-    if (!isInt && humanNeeded(user, 'claim')) return res.status(403).json({ error: 'human_check_required' }); // 🧑 bot fighter (rewarded ads only)
+    if (humanNeeded(user, 'claim')) return res.status(403).json({ error: 'human_check_required' }); // 🧑 bot fighter (rewarded + interstitial ads, like the Spirit claim)
     if (isInt && watchedNow >= cfg.limit) return res.status(400).json({ error: `Daily limit reached for ${cfg.label}` });
 
     // step 1: tap -> server issues a signed start token (the app uses `stage` to pick the ad block: 'reward' = 60919, 'int' = int-60809)
@@ -135,12 +140,38 @@ export default async function handler(req, res) {
       return res.status(200).json({ success: true, startTime: t, signature: signStart(tgId, network, t), stage: isInt ? 'int' : 'reward' });
     }
 
-    // Interstitial claim: no token, no watch time, no cooldown, no bot pattern, no S2S. Only the daily limit (atomic) applies.
+    // Interstitial claim (ads #2-#10): exactly the Spirit 1 (Leaf) checks of api/farm.js — signed token, 10 s timing, app ad time, cooldown, bot pattern. No S2S.
     if (isInt) {
+      const iStart = Number(startTime);
+      if (!iStart || !signature) return res.status(400).json({ error: 'missing_ad_token' });
+      if (signStart(tgId, network, iStart) !== signature) return res.status(400).json({ error: 'invalid_ad_token' });
+      const iElapsed = (Date.now() - iStart) / 1000;
+      if (!(iElapsed >= 0)) return res.status(400).json({ error: 'invalid_ad_token' });
+      if (iElapsed > TOKEN_MAX_AGE_SECONDS) return res.status(400).json({ error: 'ad_token_expired' });
+      if (iElapsed < INT_MIN_WATCH_SECONDS) return res.status(400).json({ error: 'watch_time_too_short' });
+      const iView = Number(viewMs) / 1000;
+      if (!Number.isFinite(iView) || iView < INT_MIN_WATCH_SECONDS) return res.status(400).json({ error: 'watch_time_too_short' });
+      if (iView > iElapsed + VIEW_TOLERANCE_SECONDS) return res.status(400).json({ error: 'invalid_view_time' });
+      if (user.lastAdClaimAt && Date.now() - new Date(user.lastAdClaimAt).getTime() < INT_COOLDOWN_SECONDS * 1000)
+        return res.status(400).json({ error: 'ad_cooldown' });
+
+      const iSample = { s: iStart, c: Date.now(), w: Math.round(iElapsed * 10) / 10, v: Math.round(iView * 10) / 10 };
+      const iHit = detectBotPattern([...(user.recentAdClaims || []), iSample]);
+      if (iHit) {
+        const lk = await lockForBotPattern(db, tgId, iHit, `Network: ${network} (int)`, [...(user.recentAdClaims || []), iSample]);
+        if (lk === true) return res.status(403).json({ error: 'account_locked' });
+        if (lk === 'human') return res.status(403).json({ error: 'human_check_required' });
+      }
+
+      // Atomic: daily limit (only after the rewarded ad #1) + the token can never be used twice.
       const ipath = `adTasks.${today}.${network}`;
       const ir = await users.findOneAndUpdate(
-        { telegramId: tgId, [ipath]: { $gte: cfg.rewardedFirst, $lt: cfg.limit } },
-        { $inc: { egBalance: cfg.reward, [ipath]: 1, totalAdsWatched: 1, ...(network === 'daily_adsgram' ? { adsgramAdTotal: 1 } : {}), ...cyInc(network, cfg.reward) }, $min: cyMin() },
+        { telegramId: tgId, [ipath]: { $gte: cfg.rewardedFirst, $lt: cfg.limit },
+          $or: [{ lastAdStartUsed: { $exists: false } }, { lastAdStartUsed: { $lt: iStart } }] },
+        { $inc: { egBalance: cfg.reward, [ipath]: 1, totalAdsWatched: 1, ...(network === 'daily_adsgram' ? { adsgramAdTotal: 1 } : {}), ...cyInc(network, cfg.reward) },
+          $min: cyMin(),
+          $set: { lastAdClaimAt: new Date(), lastAdStartUsed: iStart },
+          $push: { recentAdClaims: { $each: [iSample], $slice: -AD_CLAIM_HISTORY_KEEP } } },
         { returnDocument: 'after' }
       );
       const iu = ir?.value || ir;
